@@ -1,0 +1,1900 @@
+<!DOCTYPE html>
+<html lang="tr">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LexSearch - Hukuki Arama ve RAG Asistanı</title>
+
+  <!-- Google Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Lora:ital,wght@0,400;0,500;0,600;1,400&display=swap"
+    rel="stylesheet">
+
+  <style>
+    :root {
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-light: #eff6ff;
+      --bg-main: #f8fafc;
+      --bg-card: #ffffff;
+      --text-dark: #0f172a;
+      --text-muted: #64748b;
+      --border-color: #e2e8f0;
+      --success: #22c55e;
+      --success-light: #f0fdf4;
+      --danger: #ef4444;
+      --danger-light: #fef2f2;
+      --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-serif: 'Lora', Georgia, serif;
+
+      --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+      --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.05), 0 2px 4px -2px rgb(0 0 0 / 0.05);
+      --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.05), 0 4px 6px -4px rgb(0 0 0 / 0.05);
+      --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--bg-main);
+      color: var(--text-dark);
+      height: 100vh;
+      display: flex;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ── App Layout ── */
+    #app-container {
+      display: flex;
+      width: 100vw;
+      height: 100vh;
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* ── Left Sidebar (Static/Brand) ── */
+    #sidebar {
+      width: 220px;
+      background: var(--bg-card);
+      border-right: 1px solid var(--border-color);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+      padding: 24px 16px;
+      z-index: 10;
+    }
+
+    .sidebar-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 32px;
+      padding-left: 8px;
+    }
+
+    .sidebar-brand .logo-icon {
+      color: var(--primary);
+      display: flex;
+      align-items: center;
+    }
+
+    .sidebar-brand h1 {
+      font-size: 1.15rem;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      color: var(--text-dark);
+    }
+
+    .sidebar-brand h1 span {
+      color: var(--primary);
+    }
+
+    .new-chat-btn {
+      width: 100%;
+      border: 1px solid var(--border-color);
+      background: var(--bg-main);
+      color: var(--text-dark);
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      transition: var(--transition);
+    }
+
+    .new-chat-btn:hover {
+      background: #f1f5f9;
+      border-color: #cbd5e1;
+    }
+
+    .sidebar-footer {
+      margin-top: auto;
+      padding: 8px;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      line-height: 1.4;
+      border-top: 1px solid var(--border-color);
+      padding-top: 16px;
+    }
+
+    .health-indicator {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 10px;
+      font-weight: 600;
+    }
+
+    #health-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--text-muted);
+    }
+
+    #health-dot.ok {
+      background: var(--success);
+      box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.2);
+    }
+
+    #health-dot.err {
+      background: var(--danger);
+    }
+
+    /* ── Main Chat Area ── */
+    #main-content {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-card);
+      position: relative;
+      overflow: hidden;
+      transition: var(--transition);
+    }
+
+    /* ── Header ── */
+    #header {
+      height: 56px;
+      border-bottom: 1px solid var(--border-color);
+      padding: 0 32px;
+      display: flex;
+      align-items: center;
+      background: var(--bg-card);
+      flex-shrink: 0;
+    }
+
+    #header .title {
+      font-size: 0.85rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 1.5px;
+      color: var(--text-muted);
+    }
+
+    /* ── Chat Container ── */
+    #chat-container {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      padding: 40px 24px;
+    }
+
+    .chat-scroll-wrapper {
+      max-width: 820px;
+      width: 100%;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 40px;
+    }
+
+    /* ── Welcome View (Landing) ── */
+    #welcome-view {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      margin-top: 60px;
+      text-align: center;
+      gap: 16px;
+    }
+
+    .welcome-title {
+      font-size: 2.25rem;
+      font-weight: 800;
+      letter-spacing: -1px;
+      color: var(--text-dark);
+    }
+
+    .welcome-subtitle {
+      font-size: 0.95rem;
+      color: var(--text-muted);
+      max-width: 480px;
+      line-height: 1.5;
+      margin-bottom: 24px;
+    }
+
+    /* ── Perplexity Input Box ── */
+    .search-box-container {
+      width: 100%;
+      background: var(--bg-card);
+      border: 1px solid #cbd5e1;
+      border-radius: 16px;
+      padding: 10px 14px;
+      box-shadow: var(--shadow-md);
+      transition: var(--transition);
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .search-box-container:focus-within {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.1), var(--shadow-lg);
+    }
+
+    .search-box-container textarea {
+      width: 100%;
+      height: 72px;
+      resize: none;
+      border: none;
+      font-size: 0.95rem;
+      font-family: var(--font-sans);
+      color: var(--text-dark);
+      line-height: 1.55;
+      outline: none;
+      background: transparent;
+      padding-right: 48px;
+    }
+
+    .search-box-container textarea::placeholder {
+      color: #94a3b8;
+    }
+
+    .search-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-top: 1px dashed var(--border-color);
+      padding-top: 8px;
+      margin-top: 4px;
+    }
+
+    .search-hint {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .send-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      background: var(--primary);
+      color: #ffffff;
+      border: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: var(--transition);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .send-btn:hover:not(:disabled) {
+      background: var(--primary-hover);
+      transform: scale(1.05);
+    }
+
+    .send-btn:disabled {
+      background: #e2e8f0;
+      color: #94a3b8;
+      cursor: not-allowed;
+      box-shadow: none;
+    }
+
+    /* ── Active Chat Messages ── */
+    #chat-feed {
+      display: flex;
+      flex-direction: column;
+      gap: 32px;
+    }
+
+    .chat-message {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .chat-message.user {
+      border-bottom: 1px solid var(--border-color);
+      padding-bottom: 24px;
+    }
+
+    .chat-message.user h2 {
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+      color: var(--text-dark);
+    }
+
+    /* ── Sources Grid Layout ── */
+    #sources-section {
+      margin-bottom: 8px;
+    }
+
+    #sources-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+      gap: 12px;
+      margin-top: 8px;
+    }
+
+    .source-card-compact {
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      padding: 12px;
+      cursor: pointer;
+      box-shadow: var(--shadow-sm);
+      transition: var(--transition);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      text-align: left;
+    }
+
+    .source-card-compact:hover {
+      border-color: #94a3b8;
+      transform: translateY(-1.5px);
+      box-shadow: var(--shadow-md);
+    }
+
+    .source-card-compact.active {
+      border-color: var(--primary);
+      background: var(--primary-light);
+      box-shadow: 0 2px 8px rgba(37, 99, 235, 0.06);
+    }
+
+    .card-compact-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .card-compact-num {
+      background: #f1f5f9;
+      color: var(--text-muted);
+      font-size: 0.65rem;
+      font-weight: 800;
+      border-radius: 4px;
+      width: 16px;
+      height: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .card-compact-tag {
+      font-size: 0.6rem;
+      font-weight: 700;
+      border-radius: 9999px;
+      padding: 1px 6px;
+    }
+
+    .card-compact-title {
+      font-weight: 700;
+      font-size: 0.78rem;
+      color: var(--text-dark);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .card-compact-desc {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .card-compact-score {
+      font-size: 0.68rem;
+      font-weight: 700;
+      color: var(--primary);
+    }
+
+    /* ── Answer Style ── */
+    .answer-wrapper {
+      margin-top: 12px;
+    }
+
+    #answer-box {
+      font-size: 0.95rem;
+      line-height: 1.8;
+      color: #1e293b;
+      white-space: pre-wrap;
+      font-family: var(--font-sans);
+    }
+
+    /* ── Skeletons ── */
+    .skeleton-container {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      width: 100%;
+    }
+
+    .skeleton {
+      animation: shimmer 1.5s infinite linear;
+      background: linear-gradient(to right, #f1f5f9 4%, #e2e8f0 25%, #f1f5f9 36%);
+      background-size: 1000px 100%;
+    }
+
+    @keyframes shimmer {
+      0% {
+        background-position: -1000px 0;
+      }
+
+      100% {
+        background-position: 1000px 0;
+      }
+    }
+
+    .skeleton-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+    }
+
+    .skeleton-card-item {
+      height: 60px;
+      border-radius: 8px;
+    }
+
+    .skeleton-line {
+      height: 16px;
+      border-radius: 4px;
+      width: 100%;
+    }
+
+    /* ── Error Msg ── */
+    #error-msg {
+      display: none;
+      background: var(--danger-light);
+      border: 1px solid rgba(239, 68, 68, 0.2);
+      border-radius: 8px;
+      padding: 12px 16px;
+      color: #991b1b;
+      font-size: 0.85rem;
+      font-weight: 500;
+    }
+
+    /* ── Footer Search Box ── */
+    #footer-input-area {
+      padding: 24px;
+      background: var(--bg-card);
+      border-top: 1px solid var(--border-color);
+      flex-shrink: 0;
+    }
+
+    #footer-input-area .search-box-container {
+      max-width: 820px;
+      margin: 0 auto;
+    }
+
+    /* ── Slide-Over Drawer (Right Panel) ── */
+    #source-drawer {
+      position: fixed;
+      top: 0;
+      bottom: 0;
+      right: -600px;
+      /* Start hidden */
+      width: 520px;
+      max-width: 90vw;
+      background: var(--bg-card);
+      box-shadow: -6px 0 30px rgba(15, 23, 42, 0.15);
+      border-left: 1px solid var(--border-color);
+      z-index: 100;
+      display: flex;
+      flex-direction: column;
+      transition: right 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    #source-drawer.open {
+      right: 0;
+    }
+
+    .drawer-header {
+      padding: 20px 24px;
+      border-bottom: 1px solid var(--border-color);
+      background: linear-gradient(180deg, var(--bg-card) 0%, #f8fafc 100%);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      flex-shrink: 0;
+    }
+
+    .drawer-meta {
+      flex: 1;
+    }
+
+    #detail-title {
+      font-size: 1rem;
+      font-weight: 800;
+      color: var(--text-dark);
+      letter-spacing: -0.2px;
+      line-height: 1.4;
+    }
+
+    #detail-subtitle {
+      font-size: 0.8rem;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-top: 6px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .subtitle-badge {
+      background: #e2e8f0;
+      color: #334155;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-weight: 600;
+    }
+
+    .close-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      border: 1px solid var(--border-color);
+      background: var(--bg-card);
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: var(--transition);
+    }
+
+    .close-btn:hover {
+      background: var(--bg-main);
+      color: var(--text-dark);
+      transform: rotate(90deg);
+    }
+
+    #detail-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 28px;
+      font-size: 0.925rem;
+      line-height: 1.8;
+      color: #1e293b;
+      white-space: pre-wrap;
+      font-family: var(--font-serif);
+      background: #fffdf9;
+      /* Soft book paper color */
+    }
+
+    /* Spinner Animation */
+    .spinner-svg {
+      animation: spin 1s linear infinite;
+    }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    /* Tag styles inside grid */
+    .tag-compact-kidem_tazminati {
+      background: var(--success-light);
+      color: var(--success);
+    }
+
+    .tag-compact-teror {
+      background: var(--danger-light);
+      color: var(--danger);
+    }
+
+    .tag-compact-kira_uyusmazligi {
+      background: #ecfeff;
+      color: #0891b2;
+    }
+
+    .tag-compact-default {
+      background: #f3e8ff;
+      color: #7e22ce;
+    }
+
+    /* Markdown Bold Highlight styling */
+    .md-bold {
+      font-weight: 700;
+      font-size: 1.04rem;
+      color: var(--text-dark);
+    }
+
+    /* Markdown Headings styling */
+    .md-h1 {
+      font-size: 1.4rem;
+      font-weight: 800;
+      margin: 20px 0 10px 0;
+      color: var(--text-dark);
+      font-family: var(--font-sans);
+    }
+
+    .md-h2 {
+      font-size: 1.25rem;
+      font-weight: 700;
+      margin: 18px 0 8px 0;
+      color: var(--text-dark);
+      font-family: var(--font-sans);
+    }
+
+    .md-h3 {
+      font-size: 1.12rem;
+      font-weight: 700;
+      margin: 16px 0 6px 0;
+      color: var(--text-dark);
+      font-family: var(--font-sans);
+    }
+
+    /* History Items styling */
+    .history-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 0.8rem;
+      font-weight: 500;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: var(--transition);
+      border: 1px solid transparent;
+      user-select: none;
+      position: relative;
+    }
+
+    .history-item:hover {
+      background: #f1f5f9;
+      color: var(--text-dark);
+    }
+
+    .history-item.active {
+      background: var(--primary-light);
+      color: var(--primary);
+      font-weight: 600;
+      border-color: rgba(37, 99, 235, 0.1);
+    }
+
+    /* Delete History Button styling */
+    .delete-history-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      cursor: pointer;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 4px;
+      border-radius: 4px;
+      transition: var(--transition);
+    }
+
+    .delete-history-btn:hover {
+      background: var(--danger-light);
+      color: var(--danger);
+    }
+
+    .history-item:hover .delete-history-btn {
+      display: flex;
+    }
+
+    .timeline-container {
+      max-width: 520px;
+      margin: 60px auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      position: relative;
+    }
+
+    .timeline-step {
+      display: flex;
+      gap: 20px;
+      opacity: 0.5;
+      transition: var(--transition);
+    }
+
+    .timeline-step.active {
+      opacity: 1;
+    }
+
+    .timeline-step.completed {
+      opacity: 1;
+    }
+
+    .timeline-status-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 32px;
+      flex-shrink: 0;
+    }
+
+    .status-circle {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 2px solid var(--border-color);
+      background: var(--bg-card);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: var(--transition);
+      position: relative;
+    }
+
+    .status-circle.pending {
+      border-color: var(--border-color);
+    }
+
+    .status-circle.active {
+      border-color: var(--primary);
+      background: var(--bg-card);
+      box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.15);
+    }
+
+    .status-circle.active .active-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--primary);
+      animation: pulse 1.5s infinite;
+    }
+
+    .status-circle.completed {
+      border-color: var(--success);
+      background: var(--success);
+      color: #ffffff;
+    }
+
+    .status-circle.completed .checkmark-icon {
+      display: block;
+      width: 14px;
+      height: 14px;
+    }
+
+    .checkmark-icon {
+      display: none;
+    }
+
+    .active-dot {
+      display: none;
+    }
+
+    .status-circle.active .active-dot {
+      display: block;
+    }
+
+    @keyframes pulse {
+      0% {
+        transform: scale(0.9);
+        opacity: 0.6;
+      }
+
+      50% {
+        transform: scale(1.2);
+        opacity: 1;
+      }
+
+      100% {
+        transform: scale(0.9);
+        opacity: 0.6;
+      }
+    }
+
+    .status-line {
+      width: 2px;
+      flex: 1;
+      min-height: 50px;
+      background: var(--border-color);
+      transition: var(--transition);
+      margin: 4px 0;
+    }
+
+    .status-line.completed {
+      background: var(--success);
+    }
+
+    .timeline-content-col {
+      flex: 1;
+      padding-bottom: 24px;
+    }
+
+    .step-title {
+      font-size: 0.95rem;
+      font-weight: 700;
+      color: var(--text-dark);
+      margin-bottom: 8px;
+      transition: var(--transition);
+    }
+
+    .timeline-step.active .step-title {
+      color: var(--primary);
+    }
+
+    .step-details-card {
+      background: #f8fafc;
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      padding: 12px 16px;
+      transition: var(--transition);
+    }
+
+    .timeline-step.active .step-details-card {
+      border-color: rgba(37, 99, 235, 0.2);
+      background: #f1f7ff;
+    }
+
+    .step-details-card ul {
+      list-style-type: none;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .step-details-card li {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      position: relative;
+      padding-left: 14px;
+      line-height: 1.4;
+    }
+
+    .step-details-card li::before {
+      content: "•";
+      position: absolute;
+      left: 0;
+      color: var(--text-muted);
+      font-weight: bold;
+    }
+
+    .timeline-step.active .step-details-card li {
+      color: #1e3a8a;
+    }
+
+    /* ── Custom Modal styling ── */
+    .modal-overlay {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: rgba(15, 23, 42, 0.4);
+      backdrop-filter: blur(4px);
+      z-index: 1000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      animation: fadeIn 0.2s ease-out;
+    }
+
+    .modal-card {
+      background: var(--bg-card);
+      border-radius: 16px;
+      width: 400px;
+      max-width: 90%;
+      padding: 24px;
+      box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);
+      border: 1px solid var(--border-color);
+      transform: scale(0.95);
+      animation: scaleUp 0.18s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+    }
+
+    @keyframes fadeIn {
+      from {
+        opacity: 0;
+      }
+
+      to {
+        opacity: 1;
+      }
+    }
+
+    @keyframes scaleUp {
+      to {
+        transform: scale(1);
+      }
+    }
+
+    .modal-title {
+      font-size: 1.1rem;
+      font-weight: 800;
+      color: var(--text-dark);
+      margin-bottom: 12px;
+    }
+
+    .modal-message {
+      font-size: 0.9rem;
+      color: var(--text-muted);
+      line-height: 1.5;
+      margin-bottom: 24px;
+    }
+
+    .modal-input {
+      width: 100%;
+      padding: 10px 14px;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      font-family: var(--font-sans);
+      font-size: 0.9rem;
+      color: var(--text-dark);
+      outline: none;
+      margin-bottom: 20px;
+      transition: var(--transition);
+      background: var(--bg-main);
+    }
+
+    .modal-input:focus {
+      border-color: var(--primary);
+      background: var(--bg-card);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+    }
+
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 12px;
+    }
+
+    .modal-btn {
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: var(--transition);
+      border: 1px solid transparent;
+    }
+
+    .modal-btn.cancel {
+      background: var(--bg-main);
+      color: var(--text-dark);
+      border-color: var(--border-color);
+    }
+
+    .modal-btn.cancel:hover {
+      background: #e2e8f0;
+    }
+
+    .modal-btn.confirm {
+      background: var(--primary);
+      color: #ffffff;
+    }
+
+    .modal-btn.confirm:hover {
+      background: var(--primary-hover);
+    }
+
+    .modal-btn.confirm.danger {
+      background: var(--danger);
+      color: #ffffff;
+    }
+
+    .modal-btn.confirm.danger:hover {
+      background: #dc2626;
+    }
+
+    /* ── Dropdown Menu styling ── */
+    .dropdown-menu {
+      position: absolute;
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+      z-index: 500;
+      display: flex;
+      flex-direction: column;
+      padding: 4px;
+      min-width: 140px;
+    }
+
+    .dropdown-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--text-dark);
+      background: transparent;
+      border: none;
+      width: 100%;
+      text-align: left;
+      cursor: pointer;
+      border-radius: 6px;
+      transition: var(--transition);
+    }
+
+    .dropdown-item:hover {
+      background: var(--bg-main);
+    }
+
+    .dropdown-item.danger {
+      color: var(--danger);
+    }
+
+    .dropdown-item.danger:hover {
+      background: var(--danger-light);
+    }
+
+    /* Options History Button styling */
+    .options-history-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      cursor: pointer;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 4px;
+      border-radius: 4px;
+      transition: var(--transition);
+    }
+
+    .options-history-btn:hover {
+      background: #e2e8f0;
+      color: var(--text-dark);
+    }
+
+    .history-item:hover .options-history-btn {
+      display: flex;
+    }
+  </style>
+</head>
+
+<body>
+
+  <div id="app-container">
+
+    <!-- Left Sidebar (Collapsible Brand/Action Area) -->
+    <div id="sidebar">
+      <div class="sidebar-brand">
+        <span class="logo-icon">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          </svg>
+        </span>
+        <h1>Lex<span>Search</span></h1>
+      </div>
+
+      <button class="new-chat-btn" onclick="resetChat()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+          <line x1="12" y1="5" x2="12" y2="19"></line>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+        </svg>
+        Yeni Sohbet
+      </button>
+
+      <!-- Chat History List -->
+      <div class="history-section"
+        style="margin-top: 24px; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;">
+        <div class="history-label"
+          style="font-size: 0.72rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; padding-left: 8px;">
+          Sohbet Geçmişi</div>
+        <div id="history-list" style="display: flex; flex-direction: column; gap: 4px;"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <p>LexSearch RAG v1.1</p>
+        <div class="health-indicator">
+          <div id="health-dot"></div>
+          <span id="health-label">Bağlanıyor...</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main Content Area -->
+    <div id="main-content">
+
+      <!-- Top header bar -->
+      <div id="header">
+        <span class="title" id="feed-title">Hukuk RAG Asistanı</span>
+      </div>
+
+      <!-- Scrollable Chat Feed -->
+      <div id="chat-container">
+        <div class="chat-scroll-wrapper">
+
+          <!-- Landing Page View -->
+          <div id="welcome-view">
+            <h2 class="welcome-title">Hukuki Arama Yeniden Keşfedildi</h2>
+            <p class="welcome-subtitle">Yargıtay kararları ve Türk Hukuku hakkında akıllı ve doğrulanabilir RAG
+              aramaları gerçekleştirin.</p>
+
+            <!-- Large Landing Input Box -->
+            <div class="search-box-container">
+              <textarea id="question"
+                placeholder="Hukuki sorunuzu girin veya Yargıtay Esas numarasını aratın (örn: 2025/9829)..."
+                onkeydown="handleKey(event)"></textarea>
+              <div class="search-actions">
+                <span class="search-hint">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                    <polyline points="12 5 19 12 12 19"></polyline>
+                  </svg>
+                  Soruyu sormak için Enter'a basın
+                </span>
+                <button class="send-btn" id="ask-btn" onclick="submitQuery('question')">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                    <polyline points="12 5 19 12 12 19"></polyline>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Active Conversation Feed -->
+          <div id="chat-feed" style="display: none;">
+
+            <!-- User Message -->
+            <div class="chat-message user">
+              <h2 id="user-query-text"></h2>
+            </div>
+
+            <!-- AI Message -->
+            <div class="chat-message assistant">
+
+              <!-- Sources Section -->
+              <div id="sources-section" style="display: none;">
+                <div class="section-label">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+                    <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+                  </svg>
+                  Bilgi Kaynakları
+                </div>
+                <div id="sources-grid"></div>
+              </div>
+
+              <!-- Answer Box -->
+              <div class="answer-wrapper" id="answer-section" style="display: none;">
+                <div class="section-label">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                  </svg>
+                  Yapay Zeka Yanıtı
+                </div>
+                <div id="answer-box"></div>
+              </div>
+
+            </div>
+
+          </div>
+
+          <!-- Timeline Loader -->
+          <div id="timeline-loader" class="timeline-container" style="display: none;">
+
+            <!-- Step 1 -->
+            <div class="timeline-step" id="step-1">
+              <div class="timeline-status-col">
+                <div class="status-circle pending" id="circle-1">
+                  <svg class="checkmark-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                  </svg>
+                  <div class="active-dot"></div>
+                </div>
+                <div class="status-line" id="line-1"></div>
+              </div>
+              <div class="timeline-content-col">
+                <h4 class="step-title">Belge Analizi ve Arama</h4>
+                <div class="step-details-card">
+                  <ul>
+                    <li>Veriler veri tabanında taranıyor</li>
+                    <li>Esas numaraları ve semantik eşleşmeler tespit ediliyor</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+
+            <!-- Step 2 -->
+            <div class="timeline-step" id="step-2">
+              <div class="timeline-status-col">
+                <div class="status-circle pending" id="circle-2">
+                  <svg class="checkmark-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                  </svg>
+                  <div class="active-dot"></div>
+                </div>
+                <div class="status-line" id="line-2"></div>
+              </div>
+              <div class="timeline-content-col">
+                <h4 class="step-title">Mevzuat ve Karar İnceleme</h4>
+                <div class="step-details-card">
+                  <ul>
+                    <li>Alakalı Yargıtay kararları ayrıştırılıyor</li>
+                    <li>Çapraz puanlama (Cross-Encoder) ile filtreleme yapılıyor</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+
+            <!-- Step 3 -->
+            <div class="timeline-step" id="step-3">
+              <div class="timeline-status-col">
+                <div class="status-circle pending" id="circle-3">
+                  <svg class="checkmark-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                  </svg>
+                  <div class="active-dot"></div>
+                </div>
+              </div>
+              <div class="timeline-content-col">
+                <h4 class="step-title">Taslak Çıktı Üretimi</h4>
+                <div class="step-details-card">
+                  <ul>
+                    <li>Hukuki dil ve tutarlılık uyarlanıyor</li>
+                    <li>Referanslar doğrulanarak yanıt hazırlanıyor</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+
+          </div>
+
+          <div id="error-msg"></div>
+
+        </div>
+      </div>
+
+      <!-- Bottom Floating Search Input Bar -->
+      <div id="footer-input-area" style="display: none;">
+        <div class="search-box-container">
+          <textarea id="question-bottom" placeholder="Yeni bir hukuki soru sorun veya devam edin..."
+            onkeydown="handleKey(event)"></textarea>
+          <div class="search-actions">
+            <span class="search-hint">Enter'a basarak aratın</span>
+            <button class="send-btn" id="ask-btn-bottom" onclick="submitQuery('question-bottom')">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+                <polygon points="12 5 19 12 12 19"></polygon>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Sliding Source Panel (Drawer) -->
+    <div id="source-drawer">
+      <div class="drawer-header">
+        <div class="drawer-meta">
+          <h3 id="detail-title">Yargıtay Kararı</h3>
+          <div id="detail-subtitle">Esas numarası ve tarih</div>
+        </div>
+        <button class="close-btn" onclick="closeDrawer()">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div id="detail-body">Karar metni yükleniyor...</div>
+    </div>
+
+  </div>
+
+  <!-- Custom Modal (Delete Confirmation) -->
+  <div id="confirm-modal" class="modal-overlay" style="display: none;">
+    <div class="modal-card">
+      <h3 class="modal-title">Sohbeti Sil</h3>
+      <p class="modal-message">Bu sohbeti geçmişten silmek istediğinize emin misiniz?</p>
+      <div class="modal-actions">
+        <button class="modal-btn cancel" onclick="closeConfirmModal()">Vazgeç</button>
+        <button class="modal-btn confirm danger" id="confirm-delete-btn">Sil</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Custom Modal (Rename Session) -->
+  <div id="rename-modal" class="modal-overlay" style="display: none;">
+    <div class="modal-card">
+      <h3 class="modal-title">Sohbeti Yeniden Adlandır</h3>
+      <input type="text" id="rename-input" class="modal-input" placeholder="Yeni sohbet başlığı girin..." />
+      <div class="modal-actions">
+        <button class="modal-btn cancel" onclick="closeRenameModal()">Vazgeç</button>
+        <button class="modal-btn confirm" id="confirm-rename-btn">Kaydet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Options Dropdown Menu -->
+  <div id="history-options-menu" class="dropdown-menu" style="display: none;">
+    <button class="dropdown-item" onclick="handleRenameClick()">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+        stroke-linecap="round" stroke-linejoin="round" style="margin-right:2px;">
+        <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+        <path d="M18.5 2.5a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4z"></path>
+      </svg>
+      Yeniden Adlandır
+    </button>
+    <button class="dropdown-item danger" onclick="handleDeleteClick()">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+        style="margin-right:2px;">
+        <polyline points="3 6 5 6 21 6"></polyline>
+        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+      </svg>
+      Sil
+    </button>
+  </div>
+
+  <script>
+    const API = "http://localhost:8000";
+    let chatHistory = [];
+    let currentSessionId = null;
+
+    /* ── Health check ── */
+    (async () => {
+      const dot = document.getElementById("health-dot");
+      const label = document.getElementById("health-label");
+      try {
+        const res = await fetch(`${API}/health`, { signal: AbortSignal.timeout(4000) });
+        if (!res.ok) throw new Error();
+        const data = await res.json();
+        dot.className = "ok";
+        label.textContent = `${data.chunk_count.toLocaleString("tr")} karar yüklü`;
+      } catch {
+        dot.className = "err";
+        label.textContent = "Bağlantı yok";
+      }
+    })();
+
+    /* ── History Management ── */
+    function initHistory() {
+      try {
+        const stored = localStorage.getItem("lexsearch_history");
+        if (stored) {
+          chatHistory = JSON.parse(stored);
+        }
+      } catch (e) {
+        console.error("Geçmiş yüklenemedi", e);
+      }
+      renderHistoryList();
+    }
+
+    function saveSession(question, answer, sources) {
+      const session = {
+        id: Date.now().toString(),
+        title: question.length > 25 ? question.substring(0, 25) + "..." : question,
+        question: question,
+        answer: answer,
+        sources: sources
+      };
+      // Add to the beginning of the list
+      chatHistory.unshift(session);
+      // Limit to 20 items
+      if (chatHistory.length > 20) chatHistory.pop();
+
+      localStorage.setItem("lexsearch_history", JSON.stringify(chatHistory));
+      currentSessionId = session.id;
+      renderHistoryList();
+    }
+
+    let menuTargetSessionId = null;
+
+    function renderHistoryList() {
+      const listEl = document.getElementById("history-list");
+      listEl.innerHTML = "";
+
+      if (chatHistory.length === 0) {
+        listEl.innerHTML = `
+          <div style="font-size: 0.75rem; color: var(--text-muted); padding: 8px 12px; font-style: italic;">
+            Henüz sohbet yok
+          </div>
+        `;
+        return;
+      }
+
+      chatHistory.forEach(session => {
+        const item = document.createElement("div");
+        item.className = "history-item";
+        if (session.id === currentSessionId) {
+          item.classList.add("active");
+        }
+        item.innerHTML = `
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="flex-shrink:0;">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; padding-right:8px;">${esc(session.title)}</span>
+          <button class="options-history-btn" title="Sohbet Ayarları">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <circle cx="12" cy="12" r="1.5"></circle>
+              <circle cx="19" cy="12" r="1.5"></circle>
+              <circle cx="5" cy="12" r="1.5"></circle>
+            </svg>
+          </button>
+        `;
+
+        item.addEventListener("click", (e) => {
+          if (e.target.closest(".options-history-btn")) return;
+          loadSession(session.id);
+        });
+
+        const optionsBtn = item.querySelector(".options-history-btn");
+        optionsBtn.addEventListener("click", (e) => {
+          openHistoryMenu(e, session.id);
+        });
+
+        listEl.appendChild(item);
+      });
+    }
+
+    function openHistoryMenu(e, sessionId) {
+      e.stopPropagation();
+      menuTargetSessionId = sessionId;
+
+      const menu = document.getElementById("history-options-menu");
+      const rect = e.currentTarget.getBoundingClientRect();
+
+      // Position menu relative to the clicked dots button
+      menu.style.top = `${rect.bottom + window.scrollY + 4}px`;
+      menu.style.left = `${rect.right + window.scrollX - 140}px`;
+      menu.style.display = "flex";
+
+      document.addEventListener("click", closeHistoryMenuOutside);
+    }
+
+    function closeHistoryMenu() {
+      const menu = document.getElementById("history-options-menu");
+      menu.style.display = "none";
+      document.removeEventListener("click", closeHistoryMenuOutside);
+    }
+
+    function closeHistoryMenuOutside(e) {
+      if (!e.target.closest(".options-history-btn") && !e.target.closest("#history-options-menu")) {
+        closeHistoryMenu();
+      }
+    }
+
+    function handleDeleteClick() {
+      closeHistoryMenu();
+      if (!menuTargetSessionId) return;
+
+      const modal = document.getElementById("confirm-modal");
+      modal.style.display = "flex";
+
+      const confirmBtn = document.getElementById("confirm-delete-btn");
+      confirmBtn.onclick = () => {
+        executeDelete(menuTargetSessionId);
+        closeConfirmModal();
+      };
+    }
+
+    function executeDelete(sessionId) {
+      chatHistory = chatHistory.filter(s => s.id !== sessionId);
+      localStorage.setItem("lexsearch_history", JSON.stringify(chatHistory));
+
+      if (currentSessionId === sessionId) {
+        resetChat();
+      } else {
+        renderHistoryList();
+      }
+    }
+
+    function closeConfirmModal() {
+      document.getElementById("confirm-modal").style.display = "none";
+    }
+
+    function handleRenameClick() {
+      closeHistoryMenu();
+      if (!menuTargetSessionId) return;
+
+      const session = chatHistory.find(s => s.id === menuTargetSessionId);
+      if (!session) return;
+
+      const input = document.getElementById("rename-input");
+      input.value = session.title;
+
+      const modal = document.getElementById("rename-modal");
+      modal.style.display = "flex";
+      input.focus();
+
+      // Enable saving with Enter key
+      input.onkeydown = (e) => {
+        if (e.key === "Enter") {
+          const newTitle = input.value.trim();
+          if (newTitle) {
+            executeRename(menuTargetSessionId, newTitle);
+            closeRenameModal();
+          }
+        } else if (e.key === "Escape") {
+          closeRenameModal();
+        }
+      };
+
+      const confirmBtn = document.getElementById("confirm-rename-btn");
+      confirmBtn.onclick = () => {
+        const newTitle = input.value.trim();
+        if (newTitle) {
+          executeRename(menuTargetSessionId, newTitle);
+          closeRenameModal();
+        }
+      };
+    }
+
+    function executeRename(sessionId, newTitle) {
+      chatHistory = chatHistory.map(s => {
+        if (s.id === sessionId) {
+          return { ...s, title: newTitle };
+        }
+        return s;
+      });
+      localStorage.setItem("lexsearch_history", JSON.stringify(chatHistory));
+      renderHistoryList();
+    }
+
+    function closeRenameModal() {
+      document.getElementById("rename-modal").style.display = "none";
+    }
+
+    function loadSession(id) {
+      closeDrawer();
+      const session = chatHistory.find(s => s.id === id);
+      if (!session) return;
+
+      currentSessionId = id;
+      renderHistoryList();
+
+      document.getElementById("user-query-text").textContent = session.question;
+
+      // Swap layout
+      document.getElementById("welcome-view").style.display = "none";
+      document.getElementById("chat-feed").style.display = "block";
+      document.getElementById("footer-input-area").style.display = "block";
+
+      renderResults({ answer: session.answer, sources: session.sources });
+
+      // Scroll to bottom
+      const container = document.getElementById("chat-container");
+      container.scrollTop = container.scrollHeight;
+    }
+
+    /* ── Keyboard Handler ── */
+    function handleKey(e) {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        const activeId = e.target.id;
+        submitQuery(activeId);
+      }
+    }
+
+    /* ── Submit Query ── */
+    async function submitQuery(inputId) {
+      const inputEl = document.getElementById(inputId);
+      const question = inputEl.value.trim();
+      if (!question) return;
+
+      // Close drawer if open
+      closeDrawer();
+
+      setLoading(true, inputId);
+      clearResults();
+
+      // Set user query in chat feed
+      document.getElementById("user-query-text").textContent = question;
+
+      // Swap layout from welcome page to active chat feed
+      document.getElementById("welcome-view").style.display = "none";
+      document.getElementById("chat-feed").style.display = "block";
+      document.getElementById("footer-input-area").style.display = "block";
+
+      // Clear input values
+      document.getElementById("question").value = "";
+      document.getElementById("question-bottom").value = "";
+
+      try {
+        const res = await fetch(`${API}/ask`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `Sunucu hatası: ${res.status}`);
+        }
+        const data = await res.json();
+        renderResults(data);
+        saveSession(question, data.answer, data.sources);
+      } catch (e) {
+        showError(e.message || "Bilinmeyen bir hata oluştu.");
+      } finally {
+        setLoading(false, inputId);
+
+        // Scroll to bottom
+        const container = document.getElementById("chat-container");
+        container.scrollTop = container.scrollHeight;
+      }
+    }
+
+    /* ── Render ── */
+    function renderResults({ answer, sources }) {
+      document.getElementById("answer-box").innerHTML = formatMarkdown(answer);
+
+      const grid = document.getElementById("sources-grid");
+      grid.innerHTML = "";
+
+      if (!sources || sources.length === 0) {
+        document.getElementById("sources-section").style.display = "none";
+      } else {
+        document.getElementById("sources-section").style.display = "block";
+
+        sources.forEach((s, i) => {
+          const card = document.createElement("div");
+          card.className = "source-card-compact";
+          card.dataset.idx = i;
+
+          // Resolve class name for tag based on area
+          let tagClass = "tag-compact-default";
+          let areaText = s._alan || "";
+          if (areaText === "kidem_tazminati") {
+            tagClass = "tag-compact-kidem_tazminati";
+            areaText = "Kıdem Taz.";
+          } else if (areaText === "teror") {
+            tagClass = "tag-compact-teror";
+            areaText = "Ceza / Terör";
+          } else if (areaText === "kira_uyusmazligi") {
+            tagClass = "tag-compact-kira_uyusmazligi";
+            areaText = "Kira Uyuş.";
+          }
+
+          // Build Score element if present
+          const scorePercent = s._score ? Math.round((Math.max(0, s._score + 5) / 11) * 100) : null;
+          const scoreBadge = scorePercent !== null ? `<span class="card-compact-score">%${scorePercent}</span>` : "";
+
+          card.innerHTML = `
+            <div class="card-compact-header">
+              <span class="card-compact-num">#${i + 1}</span>
+              ${areaText ? `<span class="card-compact-tag ${tagClass}">${esc(areaText)}</span>` : ""}
+            </div>
+            <div class="card-compact-title">${esc(s.birimAdi || "Yargıtay")}</div>
+            <div class="card-compact-desc">
+              <span>${esc(s.esasNo || "—")}</span>
+              ${scoreBadge}
+            </div>
+          `;
+
+          card.addEventListener("click", () => openDetail(s, card));
+          grid.appendChild(card);
+        });
+      }
+
+      document.getElementById("answer-section").style.display = "block";
+    }
+
+    /* ── Drawer Operations ── */
+    function openDetail(s, cardEl) {
+      document.querySelectorAll(".source-card-compact").forEach(c => c.classList.remove("active"));
+      cardEl.classList.add("active");
+
+      const title = [s.birimAdi, s.esasNo].filter(Boolean).join(" — ");
+      const subtitle = [
+        s.kararNo ? `Karar No: <span class="subtitle-badge">${s.kararNo}</span>` : null,
+        s.kararTarihiStr ? `Tarih: <span>${s.kararTarihiStr}</span>` : null
+      ].filter(Boolean).join(" &nbsp;&middot;&nbsp; ");
+
+      const body = stripBold(extractText(s.metin_tam || s.text || ""));
+
+      document.getElementById("detail-title").innerHTML = title || "Karar Detayı";
+      document.getElementById("detail-subtitle").innerHTML = subtitle;
+
+      const bodyEl = document.getElementById("detail-body");
+      bodyEl.textContent = body;
+      bodyEl.scrollTop = 0;
+
+      // Open the drawer panel
+      document.getElementById("source-drawer").classList.add("open");
+    }
+
+    function closeDrawer() {
+      document.getElementById("source-drawer").classList.remove("open");
+      document.querySelectorAll(".source-card-compact").forEach(c => c.classList.remove("active"));
+    }
+
+    /* ── Reset Chat ── */
+    function resetChat() {
+      closeDrawer();
+      clearResults();
+      currentSessionId = null;
+      renderHistoryList();
+      document.getElementById("welcome-view").style.display = "flex";
+      document.getElementById("chat-feed").style.display = "none";
+      document.getElementById("footer-input-area").style.display = "none";
+      document.getElementById("question").value = "";
+      document.getElementById("question-bottom").value = "";
+    }
+
+    /* ── Helpers ── */
+    function extractText(raw) {
+      if (!raw) return "";
+      const trimmed = raw.trim();
+      if (trimmed.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (parsed.markdown_content) return parsed.markdown_content;
+        } catch { }
+      }
+      return raw;
+    }
+
+    function stripBold(text) {
+      return text.replace(/\*\*(.+?)\*\*/gs, "$1");
+    }
+
+    function formatMarkdown(text) {
+      if (!text) return "";
+      let escaped = esc(text);
+
+      // Headings
+      escaped = escaped.replace(/^###\s+([^\r\n]+)/gm, '<h3 class="md-h3">$1</h3>');
+      escaped = escaped.replace(/^##\s+([^\r\n]+)/gm, '<h2 class="md-h2">$1</h2>');
+      escaped = escaped.replace(/^#\s+([^\r\n]+)/gm, '<h1 class="md-h1">$1</h1>');
+
+      // Bold text
+      escaped = escaped.replace(/\*\*([^*]+)\*\*/g, '<strong class="md-bold">$1</strong>');
+      return escaped;
+    }
+
+    /* ── Timeline Loading Controls ── */
+    let timelineTimers = [];
+
+    function startTimelineLoading() {
+      // Clear any previous timers
+      timelineTimers.forEach(clearTimeout);
+      timelineTimers = [];
+
+      // Reset DOM elements to initial state (Step 1 active)
+      resetStep("circle-1", "line-1", "step-1", "active");
+      resetStep("circle-2", "line-2", "step-2", "pending");
+      resetStep("circle-3", null, "step-3", "pending");
+
+      document.getElementById("timeline-loader").style.display = "block";
+
+      // Timeline transitions (simulated for smooth UI feedback)
+      timelineTimers.push(setTimeout(() => {
+        completeStep("circle-1", "line-1", "step-1");
+        setStepActive("circle-2", "line-2", "step-2");
+      }, 950));
+
+      timelineTimers.push(setTimeout(() => {
+        completeStep("circle-2", "line-2", "step-2");
+        setStepActive("circle-3", null, "step-3");
+      }, 2200));
+    }
+
+    function stopTimelineLoading() {
+      timelineTimers.forEach(clearTimeout);
+      timelineTimers = [];
+      document.getElementById("timeline-loader").style.display = "none";
+    }
+
+    function resetStep(circleId, lineId, stepId, status) {
+      const circle = document.getElementById(circleId);
+      const step = document.getElementById(stepId);
+      if (circle) circle.className = `status-circle ${status}`;
+      if (step) step.className = `timeline-step ${status}`;
+      if (lineId) {
+        const line = document.getElementById(lineId);
+        if (line) line.className = "status-line";
+      }
+    }
+
+    function setStepActive(circleId, lineId, stepId) {
+      const circle = document.getElementById(circleId);
+      const step = document.getElementById(stepId);
+      if (circle) circle.className = "status-circle active";
+      if (step) step.className = "timeline-step active";
+      if (lineId) {
+        const line = document.getElementById(lineId);
+        if (line) line.className = "status-line";
+      }
+    }
+
+    function completeStep(circleId, lineId, stepId) {
+      const circle = document.getElementById(circleId);
+      const step = document.getElementById(stepId);
+      if (circle) circle.className = "status-circle completed";
+      if (step) step.className = "timeline-step completed";
+      if (lineId) {
+        const line = document.getElementById(lineId);
+        if (line) line.className = "status-line completed";
+      }
+    }
+
+    function setLoading(on, inputId) {
+      const buttonId = inputId === "question" ? "ask-btn" : "ask-btn-bottom";
+      const btn = document.getElementById(buttonId);
+
+      if (on) {
+        btn.disabled = true;
+        btn.innerHTML = `
+          <svg class="spinner-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
+            <line x1="12" y1="2" x2="12" y2="6"></line>
+            <line x1="12" y1="18" x2="12" y2="22"></line>
+            <line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line>
+            <line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line>
+            <line x1="2" y1="12" x2="6" y2="12"></line>
+            <line x1="18" y1="12" x2="22" y2="12"></line>
+            <line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line>
+            <line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line>
+          </svg>
+        `;
+        startTimelineLoading();
+      } else {
+        btn.disabled = false;
+        btn.innerHTML = `
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+            <polygon points="12 5 19 12 12 19"></polygon>
+          </svg>
+        `;
+        stopTimelineLoading();
+      }
+    }
+
+    function clearResults() {
+      document.getElementById("answer-section").style.display = "none";
+      document.getElementById("answer-box").textContent = "";
+      document.getElementById("sources-grid").innerHTML = "";
+      document.getElementById("error-msg").style.display = "none";
+      document.getElementById("detail-body").textContent = "";
+    }
+
+    function showError(msg) {
+      const el = document.getElementById("error-msg");
+      el.textContent = "Sistem Hatası: " + msg;
+      el.style.display = "block";
+    }
+
+    function esc(str) {
+      return String(str)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    // Initialize history on load
+    initHistory();
+  </script>
+
+</body>
+
+</html>

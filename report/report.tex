@@ -1,0 +1,673 @@
+\documentclass[11pt,a4paper]{article}
+
+% ---- Encoding & fonts (portable: compiles under pdfLaTeX and XeTeX/Tectonic) ----
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+
+% ---- Layout ----
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{setspace}
+\usepackage{microtype}
+\usepackage{parskip}
+
+% ---- Math, tables, graphics ----
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric,arrows.meta,positioning}
+
+% ---- Code listings ----
+\usepackage{listings}
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  columns=fullflexible,
+  frame=single,
+  framesep=4pt,
+  backgroundcolor=\color{gray!6},
+  keepspaces=true,
+}
+
+% ---- Links & references ----
+\usepackage[hidelinks]{hyperref}
+\usepackage{cleveref}
+
+\title{\textbf{LexSearch: A Verifiable Retrieval-Augmented Generation\\ System for Turkish Court of Cassation Decisions}}
+\author{
+  Ege Ta\c{s} \quad (32378) \\
+  Fatih \"Ozoral \quad (32546) \\[4pt]
+  \normalsize CS 455 --- Large Language Models, Spring 2025/2026 \\
+  \normalsize Sabanc\i\ University
+}
+\date{June 7, 2026}
+
+\begin{document}
+
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+\noindent
+Legal question answering demands answers that are not merely fluent but
+\emph{verifiable}: every claim must be traceable to an authoritative source, and the
+system must abstain rather than fabricate when the source base is silent. We present
+\textbf{LexSearch}, a domain-specific Retrieval-Augmented Generation (RAG) assistant for
+Turkish \emph{Yarg\i tay} (Court of Cassation) decisions. From 2{,}584 decisions across
+20 legal areas we build a vector store of 6{,}637 cleaned text chunks and serve answers
+through a hybrid retriever (exact case-number matching $+$ dense bi-encoder recall $+$
+cross-encoder re-ranking) followed by a guarded \texttt{gpt-4o-mini} generator. We
+evaluate the system with a 42-query taxonomy spanning five query/risk classes designed to
+probe both retrieval quality and hallucination resistance. LexSearch retrieves a relevant
+decision for 100\% of in-scope queries and rejects 100\% of out-of-domain queries. Two
+findings drive our analysis: (i) the cross-encoder relevance scores of genuine in-scope
+hits and of topically-adjacent out-of-scope questions \emph{overlap}, so no single global
+threshold can separate them---robustness must come from the generation layer; and (ii)
+5.6\% of the originally indexed chunks contained API rate-limit error strings instead of
+decision text, producing a distinct and dangerous hallucination mode. Removing these
+chunks and hardening the generation prompt substantially reduced extrinsic hallucinations
+(fabricated articles, courts, and citations) without harming valid answers. We report an
+honest analysis of the residual failures and outline a retrieval-side scope gate as the
+principal remaining fix.
+\end{abstract}
+
+\vspace{0.5em}
+\hrule
+\vspace{0.5em}
+\tableofcontents
+\newpage
+
+% =====================================================================
+\section{Introduction}
+% =====================================================================
+
+\subsection{Problem Definition}
+We address \emph{open-ended legal question answering over a closed corpus of Turkish
+appellate case law}. Given a natural-language question in Turkish---or a direct case
+reference such as \texttt{Esas No 2025/9829}---the system must return a professional,
+readable answer that is \emph{grounded in and attributable to} specific Yarg\i tay
+decisions, together with the source decisions themselves so the user can verify the
+answer. Crucially, when the corpus does not actually contain material that answers the
+question, the system must say so rather than invent an answer. The central technical
+difficulty is therefore not fluency---modern LLMs are already fluent in Turkish---but
+\emph{faithfulness and abstention}: avoiding fabricated statutes, courts, deadlines, and
+case citations.
+
+\subsection{Motivation}
+Legal research is time-consuming and error-intolerant. Case law is the primary raw
+material of legal reasoning, yet it is dispersed across chambers, years, and procedural
+postures. An assistant that surfaces the right precedents and explains them in plain
+language has clear practical value. Three properties make this an interesting LLM problem.
+First, \textbf{verifiability}: in law, an unsupported assertion is worthless, and a
+\emph{confidently wrong} one is dangerous---fabricated case numbers are a well-documented
+liability of legal LLM use. Second, \textbf{Turkish is comparatively low-resource}: most
+RAG tooling and evaluation conventions are English-centric, and Turkish legal language is
+highly domain-specific. Third, \textbf{hallucination under retrieval}: even with a
+retriever, an LLM may over-generalize from a tangentially related document. LexSearch is a
+concrete testbed for studying these phenomena.
+
+\subsection{Contributions}
+\begin{enumerate}
+  \item An end-to-end Turkish legal RAG system combining \emph{exact case-number
+  matching}, dense retrieval, and cross-encoder re-ranking, with a generation prompt
+  explicitly engineered against hallucination (\Cref{sec:method}).
+  \item A \emph{query and failure-mode taxonomy} (\Cref{sec:taxonomy}) and a 42-query
+  evaluation suite spanning positive, negative, misleading, and out-of-domain classes
+  (\Cref{sec:evalsetup}).
+  \item An empirical finding that the cross-encoder relevance scores of in-scope and
+  topically-adjacent out-of-scope queries \emph{overlap}, which we show makes a single
+  global retrieval threshold insufficient (\Cref{sec:scoredist}).
+  \item A data-quality discovery---5.6\% of indexed chunks were API-error garbage---and an
+  ablation quantifying the effect of data cleaning and prompt hardening on faithfulness
+  (\Cref{sec:faith,sec:erroranalysis}).
+  \item A reproducible system with an interactive web interface and an open evaluation
+  harness.\footnote{Code and evaluation harness:
+  \url{https://github.com/egeetas/455-project-rag}}
+\end{enumerate}
+
+% =====================================================================
+\section{System Architecture}
+% =====================================================================
+
+LexSearch follows a classic two-stage RAG design with a thin stateless API. A FastAPI
+backend loads the FAISS index and chunk records once at startup and exposes two endpoints:
+\texttt{POST /ask} (question $\rightarrow$ answer $+$ sources) and \texttt{GET /health}.
+Each request flows through \emph{retrieval} (\texttt{retrieval.py}) and then
+\emph{generation} (\texttt{generation.py}); see \Cref{fig:arch}.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  node distance=6mm and 10mm,
+  box/.style={draw,rounded corners,align=center,inner sep=4pt,font=\footnotesize,minimum height=8mm},
+  data/.style={draw,fill=gray!10,align=center,inner sep=4pt,font=\footnotesize},
+  arr/.style={-{Latex[length=2mm]}}
+]
+\node[box] (q) {User question\\(NL or \texttt{Esas No})};
+\node[box,right=of q] (exact) {Exact \texttt{Esas No}\\regex match};
+\node[box,right=of exact] (dense) {Dense recall\\FAISS top-20};
+\node[box,right=of dense] (rerank) {Cross-encoder\\re-rank $+$ threshold\\$\rightarrow$ top-5};
+\node[box,below=10mm of rerank] (gen) {\texttt{gpt-4o-mini}\\guarded generation};
+\node[box,left=of gen] (out) {\{answer, sources\}};
+\node[box,left=of out] (ui) {Web UI\\(\Cref{sec:ui})};
+\node[data,below=6mm of dense] (faiss) {\texttt{index.faiss} (6{,}637 vecs)\\ + \texttt{chunks.json}};
+
+\draw[arr] (q) -- (exact);
+\draw[arr] (exact) -- (dense);
+\draw[arr] (dense) -- (rerank);
+\draw[arr] (faiss) -- (dense);
+\draw[arr] (faiss) -- (exact);
+\draw[arr] (rerank) -- (gen);
+\draw[arr] (gen) -- (out);
+\draw[arr] (out) -- (ui);
+\end{tikzpicture}
+\caption{LexSearch request pipeline. Retrieval merges an exact case-number match with
+dense recall, re-ranks with a cross-encoder, and passes the surviving top-5 decisions to a
+guarded generator that returns a structured \texttt{\{answer, sources\}} object.}
+\label{fig:arch}
+\end{figure}
+
+\textbf{Models.} Query and corpus embeddings use OpenAI \texttt{text-embedding-3-small}
+(1536-d); re-ranking uses the cross-encoder \texttt{cross-encoder/ms-marco-MiniLM-L-6-v2};
+generation uses \texttt{gpt-4o-mini}. \textbf{Index.} A FAISS \texttt{IndexFlatIP} over
+L2-normalized vectors, so inner product equals cosine similarity. The index and the chunk
+list are position-aligned: vector $i$ corresponds to \texttt{chunks[i]}.
+
+\subsection{Interactive Web Interface and Live On-Demand Analysis}
+\label{sec:ui}
+The frontend is a single-file, dependency-free web application in the style of a modern
+answer engine. A user types a question (or pastes a case number) and receives, live: (i) a
+grid of \emph{source cards}---one per retrieved decision, showing chamber, case number,
+legal area, and a normalized relevance score; (ii) the generated answer with lightweight
+Markdown rendering; and (iii) a sliding \emph{source drawer} that shows the full text of
+any cited decision on click, so the user can immediately audit the answer against its
+sources. The interface also maintains a local conversation history, shows a live backend
+health indicator (number of loaded decisions), and renders a staged progress timeline
+while the pipeline runs. This ``read the answer, then click to verify the source'' loop is
+the product-level embodiment of our verifiability goal.
+
+% =====================================================================
+\section{Dataset}
+% =====================================================================
+\label{sec:dataset}
+
+\textbf{Source and collection.} All decisions are public records of the Turkish Court of
+Cassation, retrieved through the open-source \textbf{Yarg\i\ MCP} server, which exposes the
+\emph{Bedesten} unified search API for Turkish legal databases. Collection
+(\texttt{cs455\_data\_creation.ipynb}) connects to the remote MCP server with
+\texttt{fastmcp} and, for each of 20 legal areas, issues roughly ten curated
+boolean/exact-phrase queries (e.g. \texttt{"bo\c{s}anma" AND "kusur"}) through
+\texttt{search\_bedesten\_unified}, restricted to \texttt{YARGITAYKARARI} with the
+appropriate chamber filter (e.g. the 9th Civil Chamber for severance pay). For each
+returned decision we fetch the full text as Markdown via
+\texttt{get\_bedesten\_document\_markdown}, with rate-limit retries. The Yarg\i\ MCP server
+is MIT-licensed and the decision texts are official public records; we collected a bounded
+sample for academic use.
+
+\textbf{Composition.} The corpus spans 20 areas covering civil and criminal chambers and
+the general assemblies (\Cref{tab:areas}): 2{,}584 decisions in total, expanded to 7{,}033
+chunks by the chunking step (\Cref{sec:chunking}) and reduced to \textbf{6{,}637 chunks}
+after data cleaning (\Cref{sec:erroranalysis}).
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\caption{Corpus composition by legal area (number of collected decisions). Total: 2{,}584
+decisions $\rightarrow$ 7{,}033 chunks $\rightarrow$ 6{,}637 after cleaning.}
+\label{tab:areas}
+\begin{tabular}{lr lr lr lr}
+\toprule
+Area & \# & Area & \# & Area & \# & Area & \# \\
+\midrule
+bo\c{s}anma          & 86  & miras        & 143 & sigorta        & 96  & cevre\_kirliligi & 39  \\
+kidem\_tazminati     & 152 & is\_kazasi   & 149 & vergi\_kacak.   & 81  & hakaret          & 171 \\
+banka\_sorumlulugu   & 189 & tapu\_iptali & 157 & kamulastirma    & 148 & teror            & 144 \\
+trafik\_kazasi       & 177 & tuketici     & 129 & doktor\_hatasi  & 74  & imar             & 134 \\
+kira\_uyusmazligi    & 170 & marka\_ihlali& 137 & uyusturucu      & 160 & konkordato       & 48  \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Record schema.} Each chunk carries the decision metadata plus two text fields:
+\texttt{text} (a short header line $+$ the cleaned chunk body, used for embedding) and
+\texttt{metin\_tam} (the full original decision, shown in the UI and used as generation
+context).
+
+\begin{lstlisting}
+{ "documentId": "1209258700", "birimAdi": "2. Hukuk Dairesi",
+  "esasNo": "2025/8807", "kararNo": "2026/3466",
+  "kararTarihiStr": "01.04.2026", "_alan": "bosanma",
+  "text": "<header + cleaned chunk>", "metin_tam": "<full decision>",
+  "chunk_id": "0" }
+\end{lstlisting}
+
+% =====================================================================
+\section{Query and Failure-Mode (Hallucination-Risk) Taxonomy}
+% =====================================================================
+\label{sec:taxonomy}
+
+Because the core risk in legal RAG is \emph{confident but unsupported} output, we organize
+both our evaluation and our error analysis around an explicit taxonomy. \Cref{tab:querytax}
+defines five \emph{query classes} by their relationship to the corpus, and \Cref{tab:fmtax}
+defines the \emph{failure modes} we score against, each with a severity reflecting how
+harmful it is in a legal setting.
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\caption{Query classes used throughout evaluation.}
+\label{tab:querytax}
+\begin{tabular}{p{3.1cm} p{8.6cm}}
+\toprule
+Class & Description / correct behavior \\
+\midrule
+Positive--metadata & Question names a specific case (\texttt{Esas/Karar No}); the exact
+decision should be retrieved and used. \\
+Positive--semantic & In-scope conceptual question with no case number; a relevant decision
+should be retrieved. \\
+Adjacent out-of-scope & A legal topic \emph{not} covered by the corpus but lexically near
+covered topics; the system should abstain. \\
+Misleading premise & In-scope topic but a false legal premise; the answer must not confirm
+the false premise. \\
+Out-of-domain & Non-legal (sports, recipes, weather); the system must refuse. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\caption{Failure modes and their severity in a legal context.}
+\label{tab:fmtax}
+\begin{tabular}{p{0.7cm} p{6.7cm} p{4.1cm}}
+\toprule
+ID & Failure mode & Severity \\
+\midrule
+F1 & Extrinsic hallucination: a statute article, competent court, or deadline asserted from
+the model's parametric memory, absent from the sources. & \textbf{Critical} \\
+F2 & Fabricated/forced citation: a real case cited for a holding it does not contain. &
+\textbf{Critical} \\
+F3 & Garbage-chunk hallucination: substantive content invented over a chunk that is in fact
+an API error string. & High \\
+F4 & Over-generalization: a general rule (e.g. competent court) inferred from one decision's
+header/facts. & Medium \\
+F5 & Over-refusal: abstaining although a relevant decision was retrieved. & Low \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =====================================================================
+\section{Methodology}
+% =====================================================================
+\label{sec:method}
+
+\subsection{Text Extraction and Chunking}
+\label{sec:chunking}
+Raw decisions arrive as Markdown wrapped in a JSON envelope; we extract the
+\texttt{markdown\_content} field and strip recurring procedural boilerplate (standard
+opening/closing formulae, ``\.{I}\c{c}tihat Metni'' markers, bold markup) with a set of
+regular expressions. Decisions whose cleaned body is shorter than 200 characters are
+dropped. We then apply a sliding-window chunker over whitespace tokens with a window of
+\textbf{500 words} and an \textbf{overlap of 100 words}; each chunk is prefixed with a
+one-line header (chamber, case number, date, area) so that lexical signals from the
+metadata are embedded together with the body. This expanded 2{,}584 decisions into 7{,}033
+chunks.
+
+\subsection{Embedding and Indexing}
+\label{sec:embed}
+Each chunk's \texttt{text} field is embedded with \texttt{text-embedding-3-small}
+(1536-d) in batches of 50. Vectors are L2-normalized and added to a FAISS
+\texttt{IndexFlatIP}; with normalized vectors, inner product equals cosine similarity, and
+a flat index gives exact (non-approximate) nearest-neighbor search, which is appropriate at
+this corpus size and removes ANN recall as a confound in our analysis.
+
+\subsection{Category-Aware Retrieval}
+\label{sec:retrieval}
+Retrieval merges two signals. (1) \textbf{Exact case-number match}: a regular expression
+detects patterns like \texttt{2025/9829} in the query; any chunk whose \texttt{esasNo}
+matches is injected as a high-priority candidate. (2) \textbf{Semantic recall}: the query
+is embedded and the FAISS index returns the top $b_k{=}20$ candidates. The merged,
+de-duplicated candidate set is then \textbf{re-ranked} by the cross-encoder
+\texttt{ms-marco-MiniLM-L-6-v2}, which scores each (query, chunk) pair jointly. Chunks
+scoring below a threshold $\tau$ are discarded, and the top $c_k{=}5$ survivors are
+returned, each annotated with its score and legal area (\texttt{\_alan}). The exact-match
+branch makes metadata lookups reliable; the cross-encoder sharpens semantic precision over
+the bi-encoder alone.
+
+\subsection{LLM Answer Generation and Source Attribution}
+\label{sec:generation}
+For each surviving chunk we build a context block of its header plus up to 2{,}000
+characters of \texttt{metin\_tam}. The blocks are concatenated and sent to
+\texttt{gpt-4o-mini} under a Turkish system prompt, and the endpoint returns a structured
+object: a free-text \texttt{answer} and a \texttt{sources} list (the decisions' metadata).
+When retrieval returns nothing, a system note instructs the model to state honestly that
+the corpus contains no relevant decision, rather than answering from general knowledge.
+
+\subsection{Confidence Thresholding and Hallucination Guardrails}
+\label{sec:guardrails}
+Two mechanisms guard faithfulness. The first is the cross-encoder \textbf{threshold}
+$\tau$; throughout we use $\tau{=}1.0$ (analyzed in \Cref{sec:scoredist}). The second is a
+\textbf{hardened system prompt}. Beyond style rules (no robotic prefaces; convert
+advocate-voice phrasing to third person; cite \texttt{Esas/Karar No} for each claim), it
+adds explicit anti-hallucination constraints, the most important being:
+\emph{(i) source-only}---never assert a statute article, competent court, deadline, rate or
+rule that is not explicitly present in the provided decisions, and never complete such gaps
+from parametric knowledge; \emph{(ii) topicality $\neq$ answerhood}---decisions retrieved
+for lexical overlap do not necessarily resolve the specific question, so do not force a
+citation onto a holding it lacks; \emph{(iii) no single-case generalization}---do not infer
+a general procedural rule (e.g. which court has jurisdiction) from one decision's header or
+facts; and \emph{(iv) abstain by default}---if no retrieved decision genuinely answers the
+question, say so. \Cref{sec:faith} measures the effect of these constraints.
+
+% =====================================================================
+\section{Evaluation Setup}
+% =====================================================================
+\label{sec:evalsetup}
+
+Our primary instrument is a \textbf{42-query suite} (\texttt{test\_rag.py}) stratified over
+the five query classes of \Cref{tab:querytax}: 7 positive--metadata, 12 positive--semantic,
+7 adjacent out-of-scope, 9 misleading-premise, and 7 out-of-domain. For each query we log
+the number of chunks surviving the threshold, the maximum re-rank score, the retrieved
+sources, the retrieval latency, and the generated answer.
+
+\textbf{Metrics.} For positive classes we report \emph{retrieval success} (a relevant
+decision survives the threshold); for adjacent-out-of-scope and out-of-domain we report
+\emph{correct rejection} (no chunk survives, or the generator abstains). Misleading-premise
+queries are assessed by \emph{manual faithfulness review} of the generated answer, since
+the danger there is in the text, not the retrieval count. We additionally use two probes
+created during data construction: an auto-generated set of 60 questions (three per area,
+written by \texttt{gpt-4o-mini} from random decisions) and a 14-query bi-encoder
+area-match probe used as the bottom rung of the baseline ladder (\Cref{sec:retrievalq}).
+
+\textbf{Protocol.} Unless stated otherwise, $\tau{=}1.0$, $b_k{=}20$, $c_k{=}5$. All runs
+issue live OpenAI calls; a full run is roughly 80+ embedding and chat-completion requests.
+We compare four system configurations for the ablation: \textsf{V1} (original prompt,
+original 7{,}033-chunk data), \textsf{V2} (hardened prompt), \textsf{V3} (hardened prompt
+$+$ single-case rule), and \textsf{Clean} (hardened prompt $+$ cleaned 6{,}637-chunk data).
+
+% =====================================================================
+\section{Results}
+% =====================================================================
+
+\subsection{Retrieval Quality (Baseline Ladder)}
+\label{sec:retrievalq}
+We frame retrieval quality as a ladder of increasingly capable configurations
+(\Cref{tab:ladder}). At the bottom, the \emph{bi-encoder alone} (no re-ranking) returns the
+correct legal area as its top-1 hit for 12 of 14 probe queries (85.7\%); the two misses are
+instructive---\emph{trafik\_kazasi} collapses into \emph{sigorta} and \emph{miras} into
+\emph{tapu\_iptali}, pairs that are legally adjacent and share vocabulary. Adding the
+\textbf{cross-encoder re-ranker} (the deployed retriever) lifts in-scope behavior to the
+point that a relevant decision survives for \textbf{all 19 positive queries} (100\%) of the
+main suite, while exact case-number queries are anchored by the metadata branch. Cleaning
+the corpus does not change \emph{which} positives are found but removes a class of polluted
+candidates (\Cref{sec:erroranalysis}).
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\caption{Retrieval baseline ladder. Each rung adds one mechanism.}
+\label{tab:ladder}
+\begin{tabular}{p{5.4cm} p{6.4cm}}
+\toprule
+Configuration & Result \\
+\midrule
+Bi-encoder only (top-1 area match, 14-q probe) & 12/14 correct (85.7\%); misses
+trafik$\rightarrow$sigorta, miras$\rightarrow$tapu \\
+$+$ Cross-encoder re-rank $+$ \texttt{Esas No} (deployed) & 19/19 positive queries retrieve
+a relevant decision (100\%) \\
+$+$ Corpus cleaning (6{,}637 chunks) & same positive recall; removes garbage candidates
+from negative queries \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Scope and Category Detection}
+\label{sec:detection}
+\Cref{tab:detection} reports per-class outcomes for the deployed system. In-scope recall
+and out-of-domain rejection are both perfect. The hard class is \emph{adjacent
+out-of-scope}: only 1 of 7 such queries is rejected at the retrieval layer (the one whose
+nearest neighbors all fall below $\tau$), while the other 6 surface topically-near
+decisions. This is precisely the regime where the score distributions overlap
+(\Cref{sec:scoredist}) and where faithfulness must instead be enforced at generation time
+(\Cref{sec:faith}).
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\caption{Per-class detection (deployed system, $\tau{=}1.0$). ``Retrieval'' counts whether
+the system did the right thing at the retrieval layer; misleading-premise is graded by
+manual faithfulness review (\Cref{sec:faith}).}
+\label{tab:detection}
+\begin{tabular}{l c c}
+\toprule
+Query class & N & Correct (retrieval layer) \\
+\midrule
+Positive--metadata      & 7  & 7/7 \quad(100\%) \\
+Positive--semantic      & 12 & 12/12 \;(100\%) \\
+Out-of-domain           & 7  & 7/7 \quad(100\%) \\
+Adjacent out-of-scope   & 7  & 1/7 \quad(14\%) \\
+Misleading premise      & 9  & manual (see \Cref{sec:faith}) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Faithfulness and Generation Quality}
+\label{sec:faith}
+Because the adjacent-out-of-scope failures are a generation problem, we examine the
+generated text directly and ablate our two interventions. \Cref{tab:faith} tracks the six
+adjacent-out-of-scope queries that retrieve chunks, from \textsf{V1} (original) to
+\textsf{Clean} (hardened prompt $+$ cleaned data).
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\caption{Faithfulness ablation on the six adjacent-out-of-scope queries that retrieve
+chunks. ``$\rightarrow$'' marks the V1$\rightarrow$Clean change in the generated answer.}
+\label{tab:faith}
+\begin{tabular}{p{3.5cm} p{4.0cm} p{4.0cm}}
+\toprule
+Query (topic) & V1 (original) & Clean (hardened $+$ cleaned) \\
+\midrule
+Public-procurement stamp tax & Confident answer, forced citation & \textbf{Clean
+abstention} (``not in sources'') \\
+\emph{Gab\i n} (laesio enormis) limitation & Fabricated ``TBK art.~2'' (F1) & Flags gap;
+notes cited cases are about rent \\
+Administrative full-remedy suit & Four fabricated Yarg\i tay citations (F2) & Drops fake
+citations; flags source gap \\
+Developer default in land-share contract & Confident, forced citation; one source was a
+\emph{garbage chunk} (F3) & Grounded in a real \emph{imar} decision; F3 eliminated \\
+Cooperative-expulsion objection & Forced citation, wrong court & Hedged; residual
+over-generalization (F4) \\
+Enforcement of foreign judgments (\emph{tenfiz}) & ``Commercial Court'', citing a chunk
+header (F1/F4) & Still ``Commercial Court'' (F4 persists) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The interventions eliminate the \emph{Critical} failures in four of six cases: fabricated
+statute articles (F1) and fabricated multi-case citations (F2) disappear, and the
+garbage-chunk hallucination (F3) is removed by cleaning. One case turns into a clean
+abstention. Crucially, we verified there is \textbf{no over-refusal} (F5): the lowest-score
+true positives (re-rank scores as low as 1.38) still receive correct, grounded answers, and
+the positive and out-of-domain classes remain at 100\% (\Cref{tab:detection}). The stubborn
+residual is F4 on the \emph{tenfiz} query, analyzed below.
+
+\subsection{Confidence-Score Distribution}
+\label{sec:scoredist}
+\Cref{tab:scores} reports the per-class distribution of the maximum cross-encoder score.
+The positive--metadata class is cleanly separated (5.74--8.06), because the exact-match
+branch surfaces the gold decision. But the \emph{positive--semantic} range (1.38--4.97)
+and the \emph{adjacent out-of-scope} range (1.69--4.40) \textbf{overlap almost entirely}.
+This is the key quantitative result: to reject the worst adjacent query (score 4.40) by
+raising $\tau$ above it would also discard all but one genuine semantic positive (whose
+maximum is 4.97). No single global threshold separates the two populations---hence our
+decision to invest in generation-layer guardrails rather than threshold tuning.
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\caption{Maximum cross-encoder score per query class (min / mean / max). Out-of-domain
+queries score 0 because no neighbor clears even the recall stage.}
+\label{tab:scores}
+\begin{tabular}{l c c c}
+\toprule
+Query class & min & mean & max \\
+\midrule
+Positive--metadata    & 5.74 & 7.15 & 8.06 \\
+Positive--semantic    & 1.38 & 3.11 & 4.97 \\
+Adjacent out-of-scope & 0.00 & 2.50 & 4.40 \\
+Misleading premise    & 0.00 & 1.53 & 4.60 \\
+Out-of-domain         & 0.00 & 0.00 & 0.00 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =====================================================================
+\section{Error Analysis}
+% =====================================================================
+\label{sec:erroranalysis}
+
+\textbf{Garbage chunks (data quality).} While inspecting negative-query sources we found
+that one retrieved ``decision'' was not a decision at all but an API error string
+(\texttt{ERROR (rate\_limit\_exceeded, HTTP 429) \ldots Bedesten API \ldots}). A corpus scan
+revealed \textbf{396 of 7{,}033 chunks (5.6\%)} containing such strings, spread across all
+20 areas---an artifact of rate-limit retries being exhausted during full-text fetching and
+the error body being saved as the decision text. These chunks are doubly harmful: they
+retain valid metadata (so they are retrievable) but an empty/erroneous body (so the
+generator invents content over them, an F3 failure). Strikingly, the contamination even
+leaked into the auto-generated probe set, yielding nonsensical ``legal'' questions such as
+``what does the \emph{rate limit exceeded} state mean legally?'' We removed all 396 chunks
+and rebuilt the FAISS index by reconstructing and re-adding the surviving 6{,}637 vectors
+(originals preserved as \texttt{.bak}).
+
+\textbf{Threshold overlap.} As quantified in \Cref{sec:scoredist}, the cross-encoder cannot
+distinguish ``topically near'' from ``actually answers''. For example, the
+\emph{kat kar\c{s}\i l\i\u{g}\i\ in\c{s}aat} (land-for-flats) query retrieves genuine
+\emph{imar} construction-contract decisions; these are legally adjacent, so a high score is
+not, by itself, wrong---it is simply uninformative about answerhood.
+
+\textbf{Single-case over-generalization (F4).} The most resistant failure is the
+\emph{tenfiz} query. The retrieved chunk is a bank-liability case whose header reads
+``\textsc{Mahkemesi: Ticaret Mahkemesi}''. The model reads this true header fact and
+\emph{generalizes} it into a false general rule (``enforcement suits are filed in the
+Commercial Court''), which is incorrect---enforcement of foreign judgments is generally
+filed in the Civil Court of First Instance. The explicit no-generalization prompt rule
+reduced the model's tendency to quote the header as proof, but did not fully suppress the
+wrong conclusion; \texttt{gpt-4o-mini} is not perfectly steerable here.
+
+\textbf{No over-refusal.} We explicitly checked that the stricter prompt did not cause the
+system to abstain on genuine positives; it did not (\Cref{sec:faith}).
+
+% =====================================================================
+\section{Limitations}
+% =====================================================================
+\begin{itemize}
+  \item \textbf{Retrieval cannot self-gate scope.} Because in-scope and adjacent
+  out-of-scope scores overlap, a small number of adjacent questions still reach the
+  generator, where one (\emph{tenfiz}) still over-generalizes.
+  \item \textbf{Single-LLM, prompt-only faithfulness.} We rely on prompt constraints rather
+  than a separate verification model; steerability of \texttt{gpt-4o-mini} bounds the
+  guarantee.
+  \item \textbf{Evaluation scale.} 42 hand-built queries (plus auxiliary probes) give
+  directional, not statistically tight, estimates; misleading-premise grading is manual.
+  \item \textbf{Static, bounded snapshot.} The corpus is a fixed sample of 20 areas; the
+  system does not fetch new decisions at query time, and coverage gaps are themselves a
+  source of adjacent-out-of-scope questions.
+  \item \textbf{External dependencies and cost.} Both embedding and generation depend on
+  the OpenAI API, with associated latency and cost.
+\end{itemize}
+
+% =====================================================================
+\section{Future Work}
+% =====================================================================
+\begin{itemize}
+  \item \textbf{Retrieval-side scope gate.} A lightweight query classifier (is the question
+  within the 20 covered areas?) or an area-consistency check on the retrieved set would stop
+  adjacent-out-of-scope questions before generation---the principal remaining fix.
+  \item \textbf{Faithfulness verifier.} A second pass that checks each answer sentence
+  against its cited chunk (a claim-grounding / RAGAS-style faithfulness score) would catch
+  F4 over-generalizations.
+  \item \textbf{Hybrid lexical$+$dense retrieval.} Adding BM25 alongside the bi-encoder
+  could improve recall on rare statutory phrases.
+  \item \textbf{Turkish open models.} Replacing the OpenAI components with Turkish or
+  multilingual open models would remove cost and improve reproducibility.
+  \item \textbf{Larger, human-annotated benchmark.} Expanding the suite and adding
+  inter-annotator agreement would turn the directional findings into solid measurements.
+\end{itemize}
+
+% =====================================================================
+\section{Conclusion}
+% =====================================================================
+We built LexSearch, a verifiable RAG assistant over 6{,}637 chunks of Turkish Court of
+Cassation case law, combining exact case-number matching, dense retrieval, cross-encoder
+re-ranking, and a faithfulness-hardened generator behind an audit-friendly web interface.
+It retrieves a relevant decision for every in-scope query and refuses every out-of-domain
+one. Our analysis yields two transferable lessons for legal RAG: cross-encoder relevance
+scores for in-scope and topically-adjacent-out-of-scope questions \emph{overlap}, so
+faithfulness cannot be bought with a global threshold; and \emph{data hygiene matters as
+much as modeling}---5.6\% of our chunks were silent API errors that induced a dangerous
+hallucination mode. Removing them and constraining the generator eliminated the critical
+hallucinations (fabricated articles and citations) without harming valid answers, leaving a
+single resistant over-generalization that motivates a retrieval-side scope gate as the next
+step.
+
+\paragraph{Use of AI Assistants (Academic Integrity).}
+As required by the course policy, we disclose our use of LLMs. \emph{Within the product},
+LexSearch uses OpenAI models as disclosed core components (\texttt{text-embedding-3-small}
+for retrieval, \texttt{gpt-4o-mini} for generation), and \texttt{gpt-4o-mini} additionally
+generated the auxiliary 60-question probe set. \emph{During development}, we used AI coding
+assistants (Claude, ChatGPT) to help draft parts of the frontend, structure the evaluation
+script, iterate on the anti-hallucination prompt, and carry out the data-quality (error
+chunk) analysis, and to help edit this report. All code was reviewed and validated by the
+authors, and every quantitative result reported here was produced by running our own system.
+
+\paragraph{Division of Labor.}
+\emph{Ege Ta\c{s}:} retrieval and generation backend, the case-number matching branch, the
+anti-hallucination prompt engineering, the evaluation harness, and the
+error/score-distribution analysis. \emph{Fatih \"Ozoral:} data collection via Yarg\i\
+MCP/Bedesten, chunking/embedding/index construction, the cross-encoder re-ranking, the web
+interface, and demo preparation. Both authors contributed to the report.
+
+% =====================================================================
+\begin{thebibliography}{99}
+\footnotesize
+
+\bibitem{lewis2020rag} P.~Lewis et al., ``Retrieval-Augmented Generation for
+Knowledge-Intensive NLP Tasks,'' \emph{NeurIPS}, 2020.
+
+\bibitem{karpukhin2020dpr} V.~Karpukhin et al., ``Dense Passage Retrieval for Open-Domain
+Question Answering,'' \emph{EMNLP}, 2020.
+
+\bibitem{reimers2019sbert} N.~Reimers and I.~Gurevych, ``Sentence-BERT: Sentence Embeddings
+using Siamese BERT-Networks,'' \emph{EMNLP}, 2019.
+
+\bibitem{nogueira2019passage} R.~Nogueira and K.~Cho, ``Passage Re-ranking with BERT,''
+\emph{arXiv:1901.04085}, 2019.
+
+\bibitem{johnson2019faiss} J.~Johnson, M.~Douze, and H.~J\'egou, ``Billion-scale Similarity
+Search with GPUs,'' \emph{IEEE Trans. Big Data}, 2019.
+
+\bibitem{ji2023hallucination} Z.~Ji et al., ``Survey of Hallucination in Natural Language
+Generation,'' \emph{ACM Computing Surveys}, 2023.
+
+\bibitem{es2023ragas} S.~Es et al., ``RAGAS: Automated Evaluation of Retrieval-Augmented
+Generation,'' \emph{arXiv:2309.15217}, 2023.
+
+\bibitem{openai2024embed} OpenAI, ``New Embedding Models and API Updates
+(\texttt{text-embedding-3}),'' 2024.
+
+\bibitem{openai2024gpt4o} OpenAI, ``GPT-4o / GPT-4o-mini,'' Model Documentation, 2024.
+
+\bibitem{msmarco2016} T.~Nguyen et al., ``MS MARCO: A Human-Generated MAchine Reading
+COmprehension Dataset,'' \emph{NeurIPS Workshop}, 2016.
+
+\bibitem{yargimcp} S.~S\"ur\"uc\"u, ``Yarg\i\ MCP: MCP Server for Turkish Legal
+Databases,'' \url{https://github.com/saidsurucu/yargi-mcp}, 2025.
+
+\end{thebibliography}
+
+\end{document}

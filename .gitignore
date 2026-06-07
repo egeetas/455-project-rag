@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+backend/venv/
+
+# Secrets / environment
+.env
+backend/.env
+
+# OS
+.DS_Store
+
+# Data backups (do not ship)
+*.bak
+
+# LaTeX build intermediates
+report/*.aux
+report/*.log
+report/*.out
+report/*.toc
+report/*.synctex.gz
